@@ -23,7 +23,7 @@ tool, `sudo`, `curl`, editors. All configuration is bind-mounted at run time.
 | `/app/cron_jobs/` | cron files, copied to `/etc/cron.d` at start (mount read-only) |
 | `/mnt/src/<name>` | convention for read-only sources (volumes or host folders) to back up |
 | destination mounts | any path, for example `/mnt/dest_a`; the image hardcodes none |
-| `/var/log/backup.log` | where cron output goes if the cron files redirect it there (see below) |
+| `/proc/1/fd/1` | recommended target for cron job output: the container log (see Log) |
 
 The entrypoint is `/entrypoint.sh`. It runs the sentinel check, installs the cron files
 and runs `cron -f` in the foreground as root.
@@ -114,16 +114,18 @@ Example:
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
-0 1 * * * root /backup/backup_script.sh /backup/backup_folders.conf >> /var/log/backup.log 2>&1
-*/15 * * * * root /backup/backup_script.sh /backup/sync_folders.conf >> /var/log/backup.log 2>&1
+0 1 * * * root /backup/backup_script.sh /backup/backup_folders.conf > /proc/1/fd/1 2>&1
+*/15 * * * * root /backup/backup_script.sh /backup/sync_folders.conf > /proc/1/fd/1 2>&1
 ```
 
 ## Log
 
-Job output goes wherever the cron line sends it; the example appends to
-`/var/log/backup.log` inside the container. Entrypoint output is the container log
-(`docker logs`). Mount a volume at `/var/log` (or a file at `/var/log/backup.log`) to keep
-the job log across container re-creation. Rotate it on the outside.
+Job output goes wherever the cron line sends it. The example sends it to `/proc/1/fd/1`,
+the standard output of cron (PID 1), so it lands in the container log next to the
+entrypoint output (`docker logs <container>`) and is bounded by Docker's log rotation.
+Avoid appending to a file inside the container: it grows without limit in the container's
+writable layer. To keep history across container re-creation, mount a volume at
+`/var/log`, write the job output there, and rotate it on the outside.
 
 ## Healthcheck
 
@@ -246,10 +248,8 @@ services:
         target: /mnt/dest_a
         bind:
           propagation: rslave
-      - backup_logs:/var/log
 
 volumes:
   source_volume:
     external: true
-  backup_logs:
 ```
