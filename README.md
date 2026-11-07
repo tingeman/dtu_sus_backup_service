@@ -65,8 +65,15 @@ PURGE FOLDER <dir> USING <retention-config.yml>
 
 - `COPY`: `cp -r <src>/* <dst>/`.
 - `TAR`: creates `<dst>/<basename of src>_<YYYYMMDD_HHMMSS>.tar.gz` of the source's content.
-- `RSYNC`: `rsync -a --chmod=Dugo=rwx,Fugo=rw <src>/ <dst>/`. No `--delete`: files removed at the
-  source stay at the destination.
+- `RSYNC`: `rsync -a --chmod=Dugo=rwx,Fugo=rw --exclude='.*' --exclude='*.partial' <src>/ <dst>/`.
+  Hidden files and folders and files ending in `.partial` are never copied, at any depth:
+  they are the writers' temporary files (for example `.<name>.part`, or rsync's own
+  `.<name>.XXXXXX` uploads). No `--delete`: files removed at the source stay at the
+  destination.
+- Both `RSYNC` forms: rsync exit code 24 (source files vanished during the transfer, for
+  example a temporary file renamed meanwhile) is logged as a `WARNING` and the run goes on;
+  the next run copies them. Any other rsync error logs `Rsync failed (exit <code>)` and stops
+  the run.
 - `RSYNC ... ONLY <glob>`: copy only top-level files whose name matches the glob. Files
   ending in `.partial`, dot files and subdirectories are never copied. The glob may be
   wrapped in single or double quotes, must not contain `/` or spaces, for example
@@ -175,10 +182,10 @@ Apart from that temporary file it changes nothing.
 (Linux or WSL). Every container runs with `--network none`, and all containers and temporary
 folders are removed at the end. It covers: image contents (tools present and absent, Python
 packages, script syntax), the entrypoint with and without sentinels, the job runner (sentinel
-check, `RSYNC ... ONLY`, plain `RSYNC`, `TAR`, `COPY`), the retention policy (old folders,
-symbolic links, recent entries), the healthcheck and the self-test. It prints `PASS:` or
-`FAIL:` per check and ends with `ALL <n> TESTS PASSED` (exit 0) or `<m> OF <n> TESTS FAILED`
-(exit 1).
+check, `RSYNC ... ONLY`, plain `RSYNC` with its excludes, rsync exit codes, `TAR`, `COPY`),
+the retention policy (old folders, symbolic links, recent entries), the healthcheck and the
+self-test. It prints `PASS:` or `FAIL:` per check and ends with `ALL <n> TESTS PASSED`
+(exit 0) or `<m> OF <n> TESTS FAILED` (exit 1).
 
 ```
 docker build -t backup_service:local .

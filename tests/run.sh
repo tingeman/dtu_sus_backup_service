@@ -88,9 +88,10 @@ YML
 dr() { docker run --rm --network none --name "$(cname "$RANDOM")" ${SM[@]+"${SM[@]}"} "${MNT[@]}" "$@"; }
 
 # Run the job runner on a job file given as text (one line per argument)
+RJ_OPTS=()   # extra docker options for run_jobs (set inside a test, e.g. a stub mount)
 run_jobs() {
   printf '%s\n' "$@" > "$E/conf/job.conf"; echo >> "$E/conf/job.conf"
-  dr -v "$E/conf/job.conf:/backup/job.conf:ro" --entrypoint /backup/backup_script.sh "$IMAGE" /backup/job.conf
+  dr ${RJ_OPTS[@]+"${RJ_OPTS[@]}"} -v "$E/conf/job.conf:/backup/job.conf:ro" --entrypoint /backup/backup_script.sh "$IMAGE" /backup/job.conf
 }
 
 wait_until() {   # wait_until <tries> <cmd...>: run cmd every 0.5 s until it succeeds
@@ -205,8 +206,42 @@ t_bs_rsync_only() {
 
 t_bs_rsync_plain() {
   mkenv bs_plain
+  # hidden files and folders and *.partial files below the top level are skipped too
+  : > "$E/src/sub/.hidden_sub"; : > "$E/src/sub/e.tar.gz.partial"
+  mkdir -p "$E/src/.hdir"; : > "$E/src/.hdir/f.txt"
   run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all' >/dev/null 2>&1 || fail_t "job runner failed"
-  expect "copied entries" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/.hidden' 'f all/.hidden.tar.gz' 'f all/a.tar.gz' 'f all/b.tar.gz.partial' 'f all/d.txt' 'd all/sub' 'f all/sub/c.tar.gz' | sorted)"
+  expect "copied entries" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/a.tar.gz' 'f all/d.txt' 'd all/sub' 'f all/sub/c.tar.gz' | sorted)"
+}
+
+# Replace rsync in the job runner's container with a stub that exits with code $1
+stub_rsync() {
+  mkdir -p "$E/stub"
+  printf '%s\n' '#!/bin/sh' "exit $1" > "$E/stub/rsync"
+  chmod +x "$E/stub/rsync"
+  RJ_OPTS=(-v "$E/stub/rsync:$(plain 'command -v rsync'):ro")
+}
+
+# rsync exit 24 (files vanished) is a warning: the next job still runs, the run exits 0
+rsync_vanished() {   # rsync_vanished <env name> <RSYNC job line>
+  mkenv "$1"
+  stub_rsync 24
+  local out rc=0
+  out="$(run_jobs "$2" 'COPY FROM /mnt/src/data TO /mnt/dest_a/copy' 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || fail_t "expected exit 0, got $rc: $out"
+  contains "output" "$out" "WARNING: rsync: some source files vanished during the transfer (exit 24), from /mnt/src/data to /mnt/dest_a/"
+  [ -f "$E/a/copy/a.tar.gz" ] || fail_t "the next job (COPY) did not run: $out"
+}
+t_bs_rsync_vanished_plain() { rsync_vanished bs_vanished 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all'; }
+t_bs_rsync_vanished_only() { rsync_vanished bs_vanished_only "RSYNC FROM /mnt/src/data TO /mnt/dest_a/dumps ONLY '*.tar.gz'"; }
+
+t_bs_rsync_error() {
+  mkenv bs_rsync_error
+  stub_rsync 23
+  local out rc=0
+  out="$(run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all' 'COPY FROM /mnt/src/data TO /mnt/dest_a/copy' 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || fail_t "exit code 0, expected non-zero: $out"
+  contains "output" "$out" "Rsync failed (exit 23)"
+  [ ! -e "$E/a/copy" ] || fail_t "the next job (COPY) ran after the failure"
 }
 
 t_bs_rsync_dir_mode() {
@@ -404,7 +439,10 @@ run_test "entrypoint refuses to start without a sentinel list" t_entry_no_list
 
 run_test "backup_script stops and writes nothing with a sentinel missing" t_bs_sentinel_missing
 run_test "backup_script RSYNC ONLY copies top-level matching files only" t_bs_rsync_only
-run_test "backup_script RSYNC without ONLY copies everything" t_bs_rsync_plain
+run_test "backup_script RSYNC without ONLY skips hidden and *.partial files" t_bs_rsync_plain
+run_test "backup_script RSYNC exit 24 is a warning, the next job runs" t_bs_rsync_vanished_plain
+run_test "backup_script RSYNC ONLY exit 24 is a warning, the next job runs" t_bs_rsync_vanished_only
+run_test "backup_script RSYNC other errors stop the run" t_bs_rsync_error
 run_test "backup_script RSYNC gives created directories the execute bit" t_bs_rsync_dir_mode
 run_test "backup_script TAR creates a tarball" t_bs_tar
 run_test "backup_script COPY copies the folder content" t_bs_copy

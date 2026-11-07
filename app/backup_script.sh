@@ -18,6 +18,23 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # List of sentinel files, one per mounted share (override with SENTINEL_FILE for tests)
 SENTINEL_FILE="${SENTINEL_FILE:-/backup/sentinels.conf}"
 
+# Run rsync from <src> to <dst> with optional extra rsync arguments (filter rules):
+#   run_rsync <src> <dst> [rsync args...]
+# Exit code 24 (some source files vanished during the transfer, e.g. a temporary file that
+# was renamed) is logged as a warning and the run continues; the next run copies them.
+# Any other error stops the run. Called from the main shell (the loop below reads from a
+# redirect, not a pipe), so exit really ends the script.
+run_rsync() {
+  RSYNC_SRC="$1"; RSYNC_DST="$2"; shift 2
+  RSYNC_RC=0
+  rsync -a --chmod=Dugo=rwx,Fugo=rw "$@" "$RSYNC_SRC/" "$RSYNC_DST/" || RSYNC_RC=$?
+  case $RSYNC_RC in
+    0) ;;
+    24) echo "WARNING: rsync: some source files vanished during the transfer (exit 24), from $RSYNC_SRC to $RSYNC_DST; the next run copies them" ;;
+    *) echo "Rsync failed (exit $RSYNC_RC)"; exit 1 ;;
+  esac
+}
+
 # Read the operation and its arguments from the configuration file
 while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
   # Ignore lines starting with #
@@ -75,8 +92,10 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
         ;;
       RSYNC)
         if [ -z "$FILTER_KW" ]; then
+          # Never copy hidden files or folders, or *.partial files, at any depth: these are
+          # temporary files of the writers (e.g. .<name>.part, rsync's .<name>.XXXXXX).
           echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH"
-          rsync -a --chmod=Dugo=rwx,Fugo=rw "$ARG1/" "$DEST_PATH/" || { echo "Rsync failed"; exit 1; }
+          run_rsync "$ARG1" "$DEST_PATH" --exclude='.*' --exclude='*.partial'
         elif [ "$FILTER_KW" = "ONLY" ]; then
           # Optional filter: RSYNC FROM <src> TO <dst> ONLY <glob>
           # Copy only top-level files matching the glob; never *.partial or dot files,
@@ -90,10 +109,9 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
               ;;
           esac
           echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH, only top-level files matching $GLOB"
-          rsync -a --chmod=Dugo=rwx,Fugo=rw \
+          run_rsync "$ARG1" "$DEST_PATH" \
             --exclude='/*.partial' --exclude='/.*' \
-            --include="/$GLOB" --exclude='*' \
-            "$ARG1/" "$DEST_PATH/" || { echo "Rsync failed"; exit 1; }
+            --include="/$GLOB" --exclude='*'
         else
           echo "Warning: unknown RSYNC option '$FILTER_KW' (expected ONLY <glob>), line skipped: $OPERATION $ARG1 $ARG2"
         fi
