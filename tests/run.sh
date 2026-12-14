@@ -252,6 +252,35 @@ t_bs_rsync_dir_mode() {
   expect "mode of the created subdirectory" "$mode" "777"
 }
 
+# Replace tar in the job runner's container with a stub that exits with code $1
+stub_tar() {
+  mkdir -p "$E/stub"
+  printf '%s\n' '#!/bin/sh' "exit $1" > "$E/stub/tar"
+  chmod +x "$E/stub/tar"
+  RJ_OPTS=(-v "$E/stub/tar:$(plain 'command -v tar'):ro")
+}
+
+# tar exit 1 (files changed while being read) is a warning: the next job still runs, the run exits 0
+t_bs_tar_changed() {
+  mkenv bs_tar_changed
+  stub_tar 1
+  local out rc=0
+  out="$(run_jobs 'TAR FROM /mnt/src/data TO /mnt/dest_a/tars' 'COPY FROM /mnt/src/data TO /mnt/dest_a/copy' 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || fail_t "expected exit 0, got $rc: $out"
+  contains "output" "$out" "WARNING: tar: files changed while being read (exit 1), from /mnt/src/data to /mnt/dest_a/tars/data_"
+  [ -f "$E/a/copy/a.tar.gz" ] || fail_t "the next job (COPY) did not run: $out"
+}
+
+t_bs_tar_error() {
+  mkenv bs_tar_error
+  stub_tar 2
+  local out rc=0
+  out="$(run_jobs 'TAR FROM /mnt/src/data TO /mnt/dest_a/tars' 'COPY FROM /mnt/src/data TO /mnt/dest_a/copy' 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || fail_t "exit code 0, expected non-zero: $out"
+  contains "output" "$out" "Tarball creation failed (exit 2)"
+  [ ! -e "$E/a/copy" ] || fail_t "the next job (COPY) ran after the failure"
+}
+
 t_bs_tar() {
   mkenv bs_tar
   run_jobs 'TAR FROM /mnt/src/data TO /mnt/dest_a/tars' >/dev/null 2>&1 || fail_t "job runner failed"
@@ -445,6 +474,8 @@ run_test "backup_script RSYNC ONLY exit 24 is a warning, the next job runs" t_bs
 run_test "backup_script RSYNC other errors stop the run" t_bs_rsync_error
 run_test "backup_script RSYNC gives created directories the execute bit" t_bs_rsync_dir_mode
 run_test "backup_script TAR creates a tarball" t_bs_tar
+run_test "backup_script TAR exit 1 is a warning, the next job runs" t_bs_tar_changed
+run_test "backup_script TAR other errors stop the run" t_bs_tar_error
 run_test "backup_script COPY copies the folder content" t_bs_copy
 
 run_test "retention purges old entries, unlinks symlinks, keeps recent ones" t_retention

@@ -88,7 +88,17 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
       TAR)
         TAR_FILENAME="$DEST_PATH/$(basename "$ARG1")_$TIMESTAMP.tar.gz"
         echo "Creating tarball from $ARG1 to $TAR_FILENAME"
-        tar -czf "$TAR_FILENAME" -C "$ARG1" . || { echo "Tarball creation failed"; exit 1; }
+        tar_rc=0
+        tar -czf "$TAR_FILENAME" -C "$ARG1" . || tar_rc=$?
+        # GNU tar exit 1 means some files changed while being read (e.g. a live database
+        # directory): the archive is written but may not be consistent. Log a warning and
+        # continue; any other non-zero exit code stops the run.
+        if [ "$tar_rc" -eq 1 ]; then
+          echo "WARNING: tar: files changed while being read (exit 1), from $ARG1 to $TAR_FILENAME; the tarball is kept but may not be consistent"
+        elif [ "$tar_rc" -ne 0 ]; then
+          echo "Tarball creation failed (exit $tar_rc)"
+          exit 1
+        fi
         ;;
       RSYNC)
         if [ -z "$FILTER_KW" ]; then

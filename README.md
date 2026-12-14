@@ -65,6 +65,10 @@ PURGE FOLDER <dir> USING <retention-config.yml>
 
 - `COPY`: `cp -r <src>/* <dst>/`.
 - `TAR`: creates `<dst>/<basename of src>_<YYYYMMDD_HHMMSS>.tar.gz` of the source's content.
+  tar exit code 1 (files changed while being read, for example a live database directory)
+  is logged as a `WARNING: tar: ...` line and the run goes on; the tarball is kept but may
+  not be consistent. Any other tar error logs `Tarball creation failed (exit <code>)` and
+  stops the run.
 - `RSYNC`: `rsync -a --chmod=Dugo=rwx,Fugo=rw --exclude='.*' --exclude='*.partial' <src>/ <dst>/`.
   Hidden files and folders and files ending in `.partial` are never copied, at any depth:
   they are the writers' temporary files (for example `.<name>.part`, or rsync's own
