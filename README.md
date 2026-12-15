@@ -194,7 +194,8 @@ line and cause) and ends with `SELFTEST PASSED` (exit 0) or `SELFTEST FAILED: <n
 
 - all sentinels exist, and cron is running;
 - every job line is a known operation with the expected fields, and every source folder
-  exists;
+  exists, unless an earlier `RSYNC` or `COPY` line of the same job file has that folder as its
+  destination (a staging folder, reported as `source created by line N`);
 - every retention file used by a `PURGE` line exists and loads (YAML, the same settings
   model and `PolicyBuilder` as `apply_retention_policy.py`);
 - every distinct destination (and `PURGE` folder) is writable. It creates and deletes a file

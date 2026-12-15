@@ -61,6 +61,7 @@ if [ "$cron_running" -eq 1 ]; then ok "cron is running"; else bad "cron is not r
 # ---- job files ---------------------------------------------------------------------
 declare -A DESTS=() RETENTION=()
 for jf in "${JOBFILES[@]}"; do
+  declare -A STAGED=()   # RSYNC/COPY destinations seen earlier in this job file -> line number
   if [ ! -f "$jf" ]; then bad "job file not found: $jf"; continue; fi
   before=$PROBLEMS
   n=0 lineno=0
@@ -102,7 +103,16 @@ for jf in "${JOBFILES[@]}"; do
         if [[ "${F[2]}" != /* ]] || [[ "${F[4]}" != /* ]]; then
           bad "$where: paths must be absolute: $line"; continue
         fi
-        [ -d "${F[2]}" ] || bad "$where: source directory does not exist: ${F[2]}"
+        if [ ! -d "${F[2]}" ]; then
+          # A source that an earlier RSYNC/COPY line of the same job file creates is fine (staging).
+          src_key="${F[2]%/}"
+          if [ -n "${STAGED[$src_key]:-}" ]; then
+            ok "$where: source created by line ${STAGED[$src_key]} (${F[2]})"
+          else
+            bad "$where: source directory does not exist: ${F[2]}"
+          fi
+        fi
+        [ "$op" = "TAR" ] || STAGED["${F[4]%/}"]="$lineno"
         DESTS["${F[4]}"]="$where"
         ;;
       PURGE)

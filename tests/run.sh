@@ -504,6 +504,34 @@ t_self_missing_source() {
   contains "output" "$SOUT" "SELFTEST FAILED: 1 problem(s)"
 }
 
+t_self_staged_ok() {
+  alt_job 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/stage MIRROR' \
+          'TAR FROM /mnt/dest_a/stage TO /mnt/dest_a/tars'
+  self_run /alt/job.conf
+  [ "$SRC" -eq 0 ] || fail_t "expected exit 0, got $SRC: $SOUT"
+  contains "output" "$SOUT" "source created by line 1 (/mnt/dest_a/stage)"
+  alt_job 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/stage/ MIRROR' \
+          'TAR FROM /mnt/dest_a/stage TO /mnt/dest_a/tars'
+  self_run /alt/job.conf
+  [ "$SRC" -eq 0 ] || fail_t "trailing slash on destination: expected exit 0, got $SRC: $SOUT"
+  alt_job 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/stage MIRROR' \
+          'TAR FROM /mnt/dest_a/stage/ TO /mnt/dest_a/tars'
+  self_run /alt/job.conf
+  [ "$SRC" -eq 0 ] || fail_t "trailing slash on source: expected exit 0, got $SRC: $SOUT"
+}
+
+t_self_staged_missing() {
+  alt_job 'TAR FROM /mnt/dest_a/stage TO /mnt/dest_a/tars'
+  self_run /alt/job.conf
+  [ "$SRC" -ne 0 ] || fail_t "TAR alone: expected a non-zero exit"
+  contains "output" "$SOUT" "source directory does not exist: /mnt/dest_a/stage"
+  alt_job 'TAR FROM /mnt/dest_a/stage TO /mnt/dest_a/tars' \
+          'RSYNC FROM /mnt/src/data TO /mnt/dest_a/stage MIRROR'
+  self_run /alt/job.conf
+  [ "$SRC" -ne 0 ] || fail_t "RSYNC after TAR: expected a non-zero exit"
+  contains "output" "$SOUT" "source directory does not exist: /mnt/dest_a/stage"
+}
+
 t_self_unwritable() {
   alt_job 'COPY FROM /mnt/src/data TO /mnt/dest_c/x'
   self_run /alt/job.conf
@@ -614,6 +642,8 @@ selftest_setup
 run_test "selftest passes in a prepared environment" t_self_pass
 run_test "selftest reports a missing sentinel" t_self_missing_sentinel
 run_test "selftest reports a missing source directory" t_self_missing_source
+run_test "selftest accepts a source created by an earlier line" t_self_staged_ok
+run_test "selftest reports a staged source without an earlier creating line" t_self_staged_missing
 run_test "selftest reports an unwritable destination" t_self_unwritable
 run_test "selftest reports malformed config lines" t_self_malformed
 run_test "selftest accepts an RSYNC MIRROR line" t_self_mirror_ok
