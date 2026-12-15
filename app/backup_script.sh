@@ -36,7 +36,7 @@ run_rsync() {
 }
 
 # Read the operation and its arguments from the configuration file
-while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
+while IFS=" " read -r OPERATION _ ARG1 _ ARG2 OPTS; do
   # Ignore lines starting with #
   if [ "${OPERATION#\#}" != "$OPERATION" ]; then
     continue
@@ -101,29 +101,60 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 FILTER_KW FILTER_GLOB; do
         fi
         ;;
       RSYNC)
-        if [ -z "$FILTER_KW" ]; then
+        # Options after TO <dst>, in any order, each at most once:
+        #   MIRROR        add --delete (opt-in exact mirror, limited to this destination)
+        #   ONLY <glob>   copy only top-level files matching the glob
+        # set -f: the glob token must not be expanded by the shell.
+        MIRROR_OPT=""; ONLY_OPT=""; OPT_BAD=""; GLOB=""
+        set -f
+        # shellcheck disable=SC2086
+        set -- $OPTS
+        set +f
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            MIRROR)
+              if [ -n "$MIRROR_OPT" ]; then OPT_BAD="duplicate option MIRROR"; break; fi
+              MIRROR_OPT=1; shift ;;
+            ONLY)
+              if [ -n "$ONLY_OPT" ]; then OPT_BAD="duplicate option ONLY"; break; fi
+              if [ $# -lt 2 ]; then OPT_BAD="ONLY without a glob"; break; fi
+              ONLY_OPT=1; GLOB="$2"; shift 2 ;;
+            *) OPT_BAD="unknown RSYNC option '$1'"; break ;;
+          esac
+        done
+        if [ -n "$OPT_BAD" ]; then
+          echo "Warning: $OPT_BAD (expected MIRROR and/or ONLY <glob>), line skipped: $OPERATION $ARG1 $ARG2 $OPTS"
+          continue
+        fi
+        # The sentinel check before every job is the guard against mirroring an unmounted
+        # (empty) share: it stops the run before --delete could empty the destination.
+        DELETE_OPT=""
+        [ -n "$MIRROR_OPT" ] && DELETE_OPT="--delete"
+        if [ -z "$ONLY_OPT" ]; then
           # Never copy hidden files or folders, or *.partial files, at any depth: these are
           # temporary files of the writers (e.g. .<name>.part, rsync's .<name>.XXXXXX).
-          echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH"
-          run_rsync "$ARG1" "$DEST_PATH" --exclude='.*' --exclude='*.partial'
-        elif [ "$FILTER_KW" = "ONLY" ]; then
-          # Optional filter: RSYNC FROM <src> TO <dst> ONLY <glob>
+          # --delete never removes excluded (hidden, *.partial) files at the destination.
+          echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH${MIRROR_OPT:+ (mirror, with delete)}"
+          # shellcheck disable=SC2086
+          run_rsync "$ARG1" "$DEST_PATH" $DELETE_OPT --exclude='.*' --exclude='*.partial'
+        else
           # Copy only top-level files matching the glob; never *.partial or dot files,
           # and no subdirectories. The first matching rule wins, so order matters.
-          GLOB="${FILTER_GLOB%\'}"; GLOB="${GLOB#\'}"
+          # With --delete only top-level files matching the glob are removed at the
+          # destination (the filter rules protect everything else).
+          GLOB="${GLOB%\'}"; GLOB="${GLOB#\'}"
           GLOB="${GLOB%\"}"; GLOB="${GLOB#\"}"
           case "$GLOB" in
             ""|*/*|*" "*)
-              echo "Warning: invalid ONLY pattern (empty, or contains / or space): $FILTER_GLOB"
+              echo "Warning: invalid ONLY pattern (empty, or contains / or space): $OPTS"
               continue
               ;;
           esac
-          echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH, only top-level files matching $GLOB"
-          run_rsync "$ARG1" "$DEST_PATH" \
+          echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH, only top-level files matching $GLOB${MIRROR_OPT:+ (mirror, with delete)}"
+          # shellcheck disable=SC2086
+          run_rsync "$ARG1" "$DEST_PATH" $DELETE_OPT \
             --exclude='/*.partial' --exclude='/.*' \
             --include="/$GLOB" --exclude='*'
-        else
-          echo "Warning: unknown RSYNC option '$FILTER_KW' (expected ONLY <glob>), line skipped: $OPERATION $ARG1 $ARG2"
         fi
         ;;
       *)

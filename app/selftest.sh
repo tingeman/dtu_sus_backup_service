@@ -78,10 +78,23 @@ for jf in "${JOBFILES[@]}"; do
         if [ "${F[1]:-}" != "FROM" ] || [ "${F[3]:-}" != "TO" ] || [ -z "${F[2]:-}" ] || [ -z "${F[4]:-}" ]; then
           bad "$where: malformed line, expected '$op FROM <src-dir> TO <dst-dir>': $line"; continue
         fi
-        if [ "$op" = "RSYNC" ] && [ ${#F[@]} -gt 5 ]; then
-          glob="${F[6]:-}"; glob="${glob%\'}"; glob="${glob#\'}"; glob="${glob%\"}"; glob="${glob#\"}"
-          if [ ${#F[@]} -ne 7 ] || [ "${F[5]}" != "ONLY" ] || [ -z "$glob" ] || [[ "$glob" == */* ]]; then
-            bad "$where: malformed RSYNC option, expected 'ONLY <glob>' (no / or spaces in the glob): $line"; continue
+        if [ "$op" = "RSYNC" ]; then
+          # Options after TO <dst>, any order, each at most once: MIRROR, ONLY <glob>
+          seen_m=""; seen_o=""; opt_err=""; i=5
+          while [ $i -lt ${#F[@]} ]; do
+            case "${F[$i]}" in
+              MIRROR) [ -z "$seen_m" ] || opt_err="duplicate MIRROR"; seen_m=1; i=$((i + 1)) ;;
+              ONLY)
+                [ -z "$seen_o" ] || opt_err="duplicate ONLY"; seen_o=1
+                glob="${F[$((i + 1))]:-}"; glob="${glob%\'}"; glob="${glob#\'}"; glob="${glob%\"}"; glob="${glob#\"}"
+                if [ -z "$glob" ] || [[ "$glob" == */* ]]; then opt_err="ONLY needs a glob without /"; fi
+                i=$((i + 2)) ;;
+              *) opt_err="unknown option '${F[$i]}'"; i=$((i + 1)) ;;
+            esac
+            [ -z "$opt_err" ] || break
+          done
+          if [ -n "$opt_err" ]; then
+            bad "$where: malformed RSYNC option ($opt_err), expected any of 'MIRROR' and 'ONLY <glob>' once each (no / or spaces in the glob): $line"; continue
           fi
         elif [ ${#F[@]} -ne 5 ]; then
           bad "$where: unexpected extra fields: $line"; continue

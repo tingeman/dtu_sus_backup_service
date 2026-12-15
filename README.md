@@ -59,7 +59,7 @@ source is logged and skipped). Destination folders are created.
 ```
 COPY  FROM <src-dir> TO <dst-dir>
 TAR   FROM <src-dir> TO <dst-dir>
-RSYNC FROM <src-dir> TO <dst-dir> [ONLY <glob>]
+RSYNC FROM <src-dir> TO <dst-dir> [MIRROR | ONLY <glob>]
 PURGE FOLDER <dir> USING <retention-config.yml>
 ```
 
@@ -74,7 +74,20 @@ PURGE FOLDER <dir> USING <retention-config.yml>
   they are the writers' temporary files (for example `.<name>.part`, or rsync's own
   `.<name>.XXXXXX` uploads). No `--delete`: files removed at the source stay at the
   destination.
-- Both `RSYNC` forms: rsync exit code 24 (source files vanished during the transfer, for
+- `RSYNC ... MIRROR`: the plain form plus `--delete`, so the destination becomes an exact
+  mirror of the source: files deleted or renamed at the source are removed from the
+  destination. Opt-in: without the keyword nothing is ever deleted. Deletion is limited to
+  the destination folder of that line. The excluded hidden and `.partial` files are not
+  copied, and are not deleted at the destination either. The sentinel check that runs
+  before every job is the guard against mirroring an unmounted (empty) share; list every
+  mounted share in the sentinel file.
+- Options after `TO <dst>` may be given in any order, each at most once: `MIRROR` (no
+  argument) and `ONLY <glob>`. `ONLY '*.gz' MIRROR` and `MIRROR ONLY '*.gz'` are the same.
+  With both, only top-level files matching the glob are deleted at the destination when
+  they are gone from the source; other files, subfolders, hidden and `.partial` files at
+  the destination are left alone. An unknown token, a duplicate option or `ONLY` without a
+  glob makes the line skipped with a warning (and flagged by the selftest).
+- All `RSYNC` forms: rsync exit code 24 (source files vanished during the transfer, for
   example a temporary file renamed meanwhile) is logged as a `WARNING` and the run goes on;
   the next run copies them. Any other rsync error logs `Rsync failed (exit <code>)` and stops
   the run.

@@ -211,7 +211,52 @@ t_bs_rsync_plain() {
   mkdir -p "$E/src/.hdir"; : > "$E/src/.hdir/f.txt"
   run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all' >/dev/null 2>&1 || fail_t "job runner failed"
   expect "copied entries" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/a.tar.gz' 'f all/d.txt' 'd all/sub' 'f all/sub/c.tar.gz' | sorted)"
+  # without MIRROR a file removed at the source stays at the destination
+  rm -f "$E/src/d.txt"
+  run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all' >/dev/null 2>&1 || fail_t "job runner failed (2nd run)"
+  [ -f "$E/a/all/d.txt" ] || fail_t "plain RSYNC deleted a file at the destination"
 }
+
+t_bs_rsync_mirror() {
+  mkenv bs_mirror
+  : > "$E/src/sub/e.tar.gz.partial"; : > "$E/src/.hidden_top"
+  run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' >/dev/null 2>&1 || fail_t "job runner failed"
+  expect "first run" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/a.tar.gz' 'f all/d.txt' 'd all/sub' 'f all/sub/c.tar.gz' | sorted)"
+  # outside the destination, and excluded files already at the destination, stay
+  mkdir -p "$E/a/other"; : > "$E/a/other/keep.txt"; : > "$E/a/all/.old_hidden"
+  rm -f "$E/src/d.txt"; mv "$E/src/a.tar.gz" "$E/src/b.tar.gz"
+  run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' >/dev/null 2>&1 || fail_t "job runner failed (2nd run)"
+  expect "second run" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/.old_hidden' 'f all/b.tar.gz' 'd all/sub' 'f all/sub/c.tar.gz' 'd other' 'f other/keep.txt' | sorted)"
+  [ -e "$E/a/all/.old_hidden" ] || fail_t "excluded file at the destination was deleted"
+}
+
+t_bs_rsync_mirror_only() {   # t_bs_rsync_mirror_only <env> <options after TO>
+  mkenv "$1"
+  local line="RSYNC FROM /mnt/src/data TO /mnt/dest_a/d $2"
+  run_jobs "$line" >/dev/null 2>&1 || fail_t "job runner failed"
+  expect "first run" "$(listing "$E/a")" "$(printf '%s\n' 'd d' 'f d/a.tar.gz' | sorted)"
+  # a non-matching file and a subfolder already at the destination stay
+  mkdir -p "$E/a/d/keepdir"; : > "$E/a/d/keep.txt"; : > "$E/a/d/old.tar.gz"
+  rm -f "$E/src/a.tar.gz"; : > "$E/src/n.tar.gz"
+  run_jobs "$line" >/dev/null 2>&1 || fail_t "job runner failed (2nd run)"
+  expect "second run" "$(listing "$E/a")" "$(printf '%s\n' 'd d' 'f d/n.tar.gz' 'd d/keepdir' 'f d/keep.txt' | sorted)"
+}
+t_bs_rsync_only_mirror() { t_bs_rsync_mirror_only bs_om "ONLY '*.tar.gz' MIRROR"; }
+t_bs_rsync_mirror_only_order() { t_bs_rsync_mirror_only bs_mo "MIRROR ONLY '*.tar.gz'"; }
+
+# A line with a bad option part is skipped with a warning; the next job runs
+t_bs_rsync_bad_options() {   # t_bs_rsync_bad_options <env> <options after TO> <warning text>
+  mkenv "$1"
+  local out
+  out="$(run_jobs "RSYNC FROM /mnt/src/data TO /mnt/dest_a/all $2" 'COPY FROM /mnt/src/data TO /mnt/dest_a/copy' 2>&1)" || fail_t "job runner failed: $out"
+  contains "output" "$out" "$3"
+  [ -z "$(ls -A "$E/a/all" 2>/dev/null)" ] || fail_t "the skipped line was run"
+  [ -f "$E/a/copy/a.tar.gz" ] || fail_t "the next job (COPY) did not run"
+}
+t_bs_bad_mirror_extra() { t_bs_rsync_bad_options bs_b1 'MIRROR extra' "unknown RSYNC option 'extra'"; }
+t_bs_bad_mirror_dup() { t_bs_rsync_bad_options bs_b2 'MIRROR MIRROR' "duplicate option MIRROR"; }
+t_bs_bad_only_dup() { t_bs_rsync_bad_options bs_b3 "ONLY 'a' ONLY 'b'" "duplicate option ONLY"; }
+t_bs_bad_only_noglob() { t_bs_rsync_bad_options bs_b4 'MIRROR ONLY' "ONLY without a glob"; }
 
 # Replace rsync in the job runner's container with a stub that exits with code $1
 stub_rsync() {
@@ -232,6 +277,7 @@ rsync_vanished() {   # rsync_vanished <env name> <RSYNC job line>
   [ -f "$E/a/copy/a.tar.gz" ] || fail_t "the next job (COPY) did not run: $out"
 }
 t_bs_rsync_vanished_plain() { rsync_vanished bs_vanished 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all'; }
+t_bs_rsync_vanished_mirror() { rsync_vanished bs_vanished_mirror 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR'; }
 t_bs_rsync_vanished_only() { rsync_vanished bs_vanished_only "RSYNC FROM /mnt/src/data TO /mnt/dest_a/dumps ONLY '*.tar.gz'"; }
 
 t_bs_rsync_error() {
@@ -415,13 +461,29 @@ t_self_unwritable() {
 t_self_malformed() {
   alt_job 'FROBNICATE FROM /mnt/src/data TO /mnt/dest_a/x' \
           'COPY /mnt/src/data /mnt/dest_a/x' \
-          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x ONLY"
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x ONLY" \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x MIRROR MIRROR" \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x MIRROR x" \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x ONLY 'a' ONLY 'b'" \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/x BOGUS"
   self_run /alt/job.conf
   [ "$SRC" -ne 0 ] || fail_t "expected a non-zero exit"
   contains "output" "$SOUT" "alt/job.conf:1: unknown operation 'FROBNICATE'"
   contains "output" "$SOUT" "alt/job.conf:2: malformed line"
   contains "output" "$SOUT" "alt/job.conf:3: malformed RSYNC option"
-  contains "output" "$SOUT" "SELFTEST FAILED: 3 problem(s)"
+  contains "output" "$SOUT" "alt/job.conf:4: malformed RSYNC option"
+  contains "output" "$SOUT" "alt/job.conf:5: malformed RSYNC option"
+  contains "output" "$SOUT" "alt/job.conf:6: malformed RSYNC option"
+  contains "output" "$SOUT" "alt/job.conf:7: malformed RSYNC option"
+  contains "output" "$SOUT" "SELFTEST FAILED: 7 problem(s)"
+}
+
+t_self_mirror_ok() {
+  alt_job 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/x MIRROR' \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/y ONLY '*.gz' MIRROR" \
+          "RSYNC FROM /mnt/src/data TO /mnt/dest_a/z MIRROR ONLY '*.gz'"
+  self_run /alt/job.conf
+  [ "$SRC" -eq 0 ] || fail_t "expected exit 0, got $SRC: $SOUT"
 }
 
 t_self_outside_destination() {
@@ -470,6 +532,14 @@ run_test "backup_script stops and writes nothing with a sentinel missing" t_bs_s
 run_test "backup_script RSYNC ONLY copies top-level matching files only" t_bs_rsync_only
 run_test "backup_script RSYNC without ONLY skips hidden and *.partial files" t_bs_rsync_plain
 run_test "backup_script RSYNC exit 24 is a warning, the next job runs" t_bs_rsync_vanished_plain
+run_test "backup_script RSYNC MIRROR deletes and renames at the destination only" t_bs_rsync_mirror
+run_test "backup_script RSYNC ONLY ... MIRROR deletes matching files only" t_bs_rsync_only_mirror
+run_test "backup_script RSYNC MIRROR ONLY ... deletes matching files only" t_bs_rsync_mirror_only_order
+run_test "backup_script RSYNC MIRROR with an unknown token is skipped" t_bs_bad_mirror_extra
+run_test "backup_script RSYNC duplicate MIRROR is skipped" t_bs_bad_mirror_dup
+run_test "backup_script RSYNC duplicate ONLY is skipped" t_bs_bad_only_dup
+run_test "backup_script RSYNC ONLY without a glob is skipped" t_bs_bad_only_noglob
+run_test "backup_script RSYNC MIRROR exit 24 is a warning, the next job runs" t_bs_rsync_vanished_mirror
 run_test "backup_script RSYNC ONLY exit 24 is a warning, the next job runs" t_bs_rsync_vanished_only
 run_test "backup_script RSYNC other errors stop the run" t_bs_rsync_error
 run_test "backup_script RSYNC gives created directories the execute bit" t_bs_rsync_dir_mode
@@ -488,6 +558,7 @@ run_test "selftest reports a missing sentinel" t_self_missing_sentinel
 run_test "selftest reports a missing source directory" t_self_missing_source
 run_test "selftest reports an unwritable destination" t_self_unwritable
 run_test "selftest reports malformed config lines" t_self_malformed
+run_test "selftest accepts an RSYNC MIRROR line" t_self_mirror_ok
 run_test "selftest reports a destination outside the mounts" t_self_outside_destination
 run_test "selftest reports retention files that are missing or do not load" t_self_retention
 run_test "selftest and healthcheck report cron not running" t_self_cron_down
