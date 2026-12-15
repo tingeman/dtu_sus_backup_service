@@ -65,6 +65,9 @@ PURGE FOLDER <dir> USING <retention-config.yml>
 
 - `COPY`: `cp -r <src>/* <dst>/`.
 - `TAR`: creates `<dst>/<basename of src>_<YYYYMMDD_HHMMSS>.tar.gz` of the source's content.
+  It is written as `<name>.tar.gz.partial` and renamed to the final name when tar is done
+  (also after exit 1), so a reader never sees a half-written tarball; on any other tar
+  error the `.partial` file is removed.
   tar exit code 1 (files changed while being read, for example a live database directory)
   is logged as a `WARNING: tar: ...` line and the run goes on; the tarball is kept but may
   not be consistent. Any other tar error logs `Tarball creation failed (exit <code>)` and
@@ -99,6 +102,8 @@ PURGE FOLDER <dir> USING <retention-config.yml>
 - `PURGE FOLDER <dir> USING <file>`: applies the retention policy to the entries directly
   inside `<dir>`: files, and folders, which are removed recursively. A symbolic link is
   removed itself, never followed. Entries whose name has no timestamp are left alone.
+  Entries whose name ends in `.partial` (in-progress files) are ignored: never counted,
+  never deleted.
 
 ### Retention config
 

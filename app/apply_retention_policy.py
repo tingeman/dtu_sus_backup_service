@@ -95,6 +95,9 @@ list_of_files = []
 
 # Iterate over each item and extract timestamp
 for item in files:
+    if item.name.endswith(".partial"):
+        logging.debug(f"Ignoring partial file: {item}")
+        continue
     if item.is_file() or item.is_dir():
         logging.debug(f"Processing: {item}")
         myfileitem = MyFileFolderPath(file_path=item)

@@ -301,7 +301,8 @@ t_bs_rsync_dir_mode() {
 # Replace tar in the job runner's container with a stub that exits with code $1
 stub_tar() {
   mkdir -p "$E/stub"
-  printf '%s\n' '#!/bin/sh' "exit $1" > "$E/stub/tar"
+  # Like real tar, write the -f target (the first argument after -czf) before exiting
+  printf '%s\n' '#!/bin/sh' 'echo stub > "$2"' "exit $1" > "$E/stub/tar"
   chmod +x "$E/stub/tar"
   RJ_OPTS=(-v "$E/stub/tar:$(plain 'command -v tar'):ro")
 }
@@ -315,6 +316,9 @@ t_bs_tar_changed() {
   [ "$rc" -eq 0 ] || fail_t "expected exit 0, got $rc: $out"
   contains "output" "$out" "WARNING: tar: files changed while being read (exit 1), from /mnt/src/data to /mnt/dest_a/tars/data_"
   [ -f "$E/a/copy/a.tar.gz" ] || fail_t "the next job (COPY) did not run: $out"
+  local files
+  files="$(cd "$E/a/tars" && ls)"
+  [[ "$files" =~ ^data_[0-9]{8}_[0-9]{6}\.tar\.gz$ ]] || fail_t "expected only the final tarball, found: $files"
 }
 
 t_bs_tar_error() {
@@ -325,6 +329,7 @@ t_bs_tar_error() {
   [ "$rc" -ne 0 ] || fail_t "exit code 0, expected non-zero: $out"
   contains "output" "$out" "Tarball creation failed (exit 2)"
   [ ! -e "$E/a/copy" ] || fail_t "the next job (COPY) ran after the failure"
+  [ -z "$(ls -A "$E/a/tars")" ] || fail_t "expected no .partial or final tarball, found: $(ls -A "$E/a/tars")"
 }
 
 t_bs_tar() {
@@ -336,6 +341,7 @@ t_bs_tar() {
   tarball="$(tar -tzf "$E/a/tars/$files")"
   contains "tarball" "$tarball" "a.tar.gz"
   contains "tarball" "$tarball" "sub/c.tar.gz"
+  [ "$(ls -A "$E/a/tars" | grep -c partial)" -eq 0 ] || fail_t "a .partial file was left behind"
 }
 
 t_bs_copy() {
@@ -357,10 +363,11 @@ t_retention() {
   : > "$E/a/keep_target/precious.txt"
   ln -s /mnt/dest_a/keep_target "$E/a/purge/20010103_000000"
   : > "$E/a/purge/20010104_000000.tar.gz"
+  : > "$E/a/purge/20010105_000000.tar.gz.partial"
   printf '%s\n' 'PURGE FOLDER /mnt/dest_a/purge USING /backup/retention_config.yml' > "$E/conf/job.conf"; echo >> "$E/conf/job.conf"
   dr -v "$E/conf/job.conf:/backup/job.conf:ro" -v "$E/conf/retention.yml:/backup/retention_config.yml:ro" \
     --entrypoint /backup/backup_script.sh "$IMAGE" /backup/job.conf >/dev/null 2>&1 || fail_t "job runner failed"
-  expect "purge folder" "$(listing "$E/a/purge")" "$(printf '%s\n' "d $recent" "f $recent/data.txt" 'f notes.txt' | sorted)"
+  expect "purge folder" "$(listing "$E/a/purge")" "$(printf '%s\n' "d $recent" "f $recent/data.txt" 'f notes.txt' 'f 20010105_000000.tar.gz.partial' | sorted)"
   [ -f "$E/a/keep_target/precious.txt" ] || fail_t "the symlink target was touched"
 }
 

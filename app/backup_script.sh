@@ -89,15 +89,20 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 OPTS; do
         TAR_FILENAME="$DEST_PATH/$(basename "$ARG1")_$TIMESTAMP.tar.gz"
         echo "Creating tarball from $ARG1 to $TAR_FILENAME"
         tar_rc=0
-        tar -czf "$TAR_FILENAME" -C "$ARG1" . || tar_rc=$?
+        # Written as <name>.partial and renamed when done, so readers never see a half-written
+        # tarball under its final name.
+        tar -czf "$TAR_FILENAME.partial" -C "$ARG1" . || tar_rc=$?
         # GNU tar exit 1 means some files changed while being read (e.g. a live database
         # directory): the archive is written but may not be consistent. Log a warning and
         # continue; any other non-zero exit code stops the run.
-        if [ "$tar_rc" -eq 1 ]; then
-          echo "WARNING: tar: files changed while being read (exit 1), from $ARG1 to $TAR_FILENAME; the tarball is kept but may not be consistent"
-        elif [ "$tar_rc" -ne 0 ]; then
+        if [ "$tar_rc" -ne 0 ] && [ "$tar_rc" -ne 1 ]; then
+          rm -f "$TAR_FILENAME.partial"
           echo "Tarball creation failed (exit $tar_rc)"
           exit 1
+        fi
+        mv "$TAR_FILENAME.partial" "$TAR_FILENAME" || { echo "Failed to rename $TAR_FILENAME.partial to $TAR_FILENAME"; exit 1; }
+        if [ "$tar_rc" -eq 1 ]; then
+          echo "WARNING: tar: files changed while being read (exit 1), from $ARG1 to $TAR_FILENAME; the tarball is kept but may not be consistent"
         fi
         ;;
       RSYNC)
