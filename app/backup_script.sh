@@ -35,8 +35,13 @@ run_rsync() {
   esac
 }
 
+# Carriage return, stripped from the job fields so CRLF files work (as in selftest.sh)
+CR=$(printf '\r')
+
 # Read the operation and its arguments from the configuration file
 while IFS=" " read -r OPERATION _ ARG1 _ ARG2 OPTS; do
+  OPERATION="${OPERATION%"$CR"}"; ARG1="${ARG1%"$CR"}"; ARG2="${ARG2%"$CR"}"; OPTS="${OPTS%"$CR"}"
+
   # Ignore lines starting with #
   if [ "${OPERATION#\#}" != "$OPERATION" ]; then
     continue
@@ -86,7 +91,15 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 OPTS; do
         cp -r "$ARG1"/* "$DEST_PATH/" || { echo "Copy failed"; exit 1; }
         ;;
       TAR)
-        TAR_FILENAME="$DEST_PATH/$(basename "$ARG1")_$TIMESTAMP.tar.gz"
+        TAR_BASE="$(basename "$ARG1")"
+        # Remove stale <name>_<timestamp>.tar.gz.partial files of this source (left by a killed
+        # run; PURGE ignores .partial). Other names and final tarballs are not touched.
+        # The -e test skips the literal pattern when nothing matches.
+        for STALE in "$DEST_PATH/$TAR_BASE"_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9].tar.gz.partial; do
+          [ -e "$STALE" ] || continue
+          rm -f "$STALE" && echo "Removed stale partial tarball: $STALE"
+        done
+        TAR_FILENAME="$DEST_PATH/${TAR_BASE}_$TIMESTAMP.tar.gz"
         echo "Creating tarball from $ARG1 to $TAR_FILENAME"
         tar_rc=0
         # Written as <name>.partial and renamed when done, so readers never see a half-written
@@ -133,15 +146,21 @@ while IFS=" " read -r OPERATION _ ARG1 _ ARG2 OPTS; do
         fi
         # The sentinel check before every job is the guard against mirroring an unmounted
         # (empty) share: it stops the run before --delete could empty the destination.
+        # Plain MIRROR also adds --delete-excluded, so hidden and *.partial files already at
+        # the destination (e.g. rsync temp files of a killed run) are removed. ONLY ... MIRROR
+        # must not get it: every non-matching file would be deleted.
         DELETE_OPT=""
         [ -n "$MIRROR_OPT" ] && DELETE_OPT="--delete"
+        DELETE_PLAIN_OPT="$DELETE_OPT"
+        [ -n "$MIRROR_OPT" ] && [ -z "$ONLY_OPT" ] && DELETE_PLAIN_OPT="--delete --delete-excluded"
         if [ -z "$ONLY_OPT" ]; then
           # Never copy hidden files or folders, or *.partial files, at any depth: these are
           # temporary files of the writers (e.g. .<name>.part, rsync's .<name>.XXXXXX).
-          # --delete never removes excluded (hidden, *.partial) files at the destination.
+          # Without MIRROR nothing is deleted; with MIRROR, --delete-excluded also removes
+          # excluded (hidden, *.partial) files at the destination.
           echo "Synchronizing (rsync) from $ARG1 to $DEST_PATH${MIRROR_OPT:+ (mirror, with delete)}"
           # shellcheck disable=SC2086
-          run_rsync "$ARG1" "$DEST_PATH" $DELETE_OPT --exclude='.*' --exclude='*.partial'
+          run_rsync "$ARG1" "$DEST_PATH" $DELETE_PLAIN_OPT --exclude='.*' --exclude='*.partial'
         else
           # Copy only top-level files matching the glob; never *.partial or dot files,
           # and no subdirectories. The first matching rule wins, so order matters.

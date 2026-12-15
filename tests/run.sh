@@ -222,12 +222,44 @@ t_bs_rsync_mirror() {
   : > "$E/src/sub/e.tar.gz.partial"; : > "$E/src/.hidden_top"
   run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' >/dev/null 2>&1 || fail_t "job runner failed"
   expect "first run" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/a.tar.gz' 'f all/d.txt' 'd all/sub' 'f all/sub/c.tar.gz' | sorted)"
-  # outside the destination, and excluded files already at the destination, stay
-  mkdir -p "$E/a/other"; : > "$E/a/other/keep.txt"; : > "$E/a/all/.old_hidden"
+  # outside the destination stays; excluded files already at the destination are deleted
+  mkdir -p "$E/a/other"; : > "$E/a/other/keep.txt"; : > "$E/a/all/.old_hidden"; : > "$E/a/all/x.partial"
   rm -f "$E/src/d.txt"; mv "$E/src/a.tar.gz" "$E/src/b.tar.gz"
   run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' >/dev/null 2>&1 || fail_t "job runner failed (2nd run)"
-  expect "second run" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/.old_hidden' 'f all/b.tar.gz' 'd all/sub' 'f all/sub/c.tar.gz' 'd other' 'f other/keep.txt' | sorted)"
-  [ -e "$E/a/all/.old_hidden" ] || fail_t "excluded file at the destination was deleted"
+  expect "second run" "$(listing "$E/a")" "$(printf '%s\n' 'd all' 'f all/b.tar.gz' 'd all/sub' 'f all/sub/c.tar.gz' 'd other' 'f other/keep.txt' | sorted)"
+  [ ! -e "$E/a/all/.old_hidden" ] || fail_t "hidden file at the destination was not deleted"
+  [ ! -e "$E/a/all/x.partial" ] || fail_t ".partial file at the destination was not deleted"
+}
+
+# ONLY ... MIRROR does not use --delete-excluded: hidden and .partial files stay
+t_bs_only_mirror_keeps_excluded() {
+  mkenv bs_om_excl
+  mkdir -p "$E/a/d"; : > "$E/a/d/.old_hidden"; : > "$E/a/d/y.partial"
+  run_jobs "RSYNC FROM /mnt/src/data TO /mnt/dest_a/d ONLY '*.tar.gz' MIRROR" >/dev/null 2>&1 || fail_t "job runner failed"
+  expect "listing" "$(listing "$E/a")" "$(printf '%s\n' 'd d' 'f d/.old_hidden' 'f d/a.tar.gz' 'f d/y.partial' | sorted)"
+}
+
+# CRLF job file: plain MIRROR and TAR lines work, no CR in names
+t_bs_crlf() {
+  mkenv bs_crlf
+  mkdir -p "$E/a/all"; : > "$E/a/all/gone.txt"
+  printf '%s\r\n' 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' 'TAR FROM /mnt/src/data TO /mnt/dest_a/tars' > "$E/conf/job.conf"
+  dr -v "$E/conf/job.conf:/backup/job.conf:ro" --entrypoint /backup/backup_script.sh "$IMAGE" /backup/job.conf >/dev/null 2>&1 || fail_t "job runner failed"
+  [ ! -e "$E/a/all/gone.txt" ] || fail_t "MIRROR did not delete the file absent from the source"
+  [ -f "$E/a/all/a.tar.gz" ] || fail_t "MIRROR did not copy"
+  local files
+  files="$(cd "$E/a/tars" && ls)"
+  [[ "$files" =~ ^data_[0-9]{8}_[0-9]{6}\.tar\.gz$ ]] || fail_t "unexpected tarball name(s): $files"
+}
+
+# A MIRROR line with a missing sentinel stops the run and leaves the destination untouched
+t_bs_mirror_no_sentinel() {
+  mkenv bs_mirror_nosent
+  mkdir -p "$E/a/all"; : > "$E/a/all/precious.txt"
+  rm -f "$E/a/.mounted_a"
+  run_jobs 'RSYNC FROM /mnt/src/data TO /mnt/dest_a/all MIRROR' >/dev/null 2>&1 && fail_t "expected the run to fail"
+  [ -f "$E/a/all/precious.txt" ] || fail_t "destination content was deleted"
+  [ ! -e "$E/a/all/a.tar.gz" ] || fail_t "the job ran"
 }
 
 t_bs_rsync_mirror_only() {   # t_bs_rsync_mirror_only <env> <options after TO>
@@ -342,6 +374,21 @@ t_bs_tar() {
   contains "tarball" "$tarball" "a.tar.gz"
   contains "tarball" "$tarball" "sub/c.tar.gz"
   [ "$(ls -A "$E/a/tars" | grep -c partial)" -eq 0 ] || fail_t "a .partial file was left behind"
+}
+
+# Stale .partial tarballs of the same source name are removed; other names and finals stay
+t_bs_tar_stale_partial() {
+  mkenv bs_tar_stale
+  mkdir -p "$E/a/tars"
+  : > "$E/a/tars/data_20000101_000000.tar.gz.partial"
+  : > "$E/a/tars/other_20000101_000000.tar.gz.partial"
+  : > "$E/a/tars/data_20000101_000000.tar.gz"
+  local out
+  out="$(run_jobs 'TAR FROM /mnt/src/data TO /mnt/dest_a/tars' 2>&1)" || fail_t "job runner failed: $out"
+  contains "output" "$out" "Removed stale partial tarball"
+  [ ! -e "$E/a/tars/data_20000101_000000.tar.gz.partial" ] || fail_t "stale .partial was not removed"
+  [ -e "$E/a/tars/other_20000101_000000.tar.gz.partial" ] || fail_t "other name's .partial was removed"
+  [ -e "$E/a/tars/data_20000101_000000.tar.gz" ] || fail_t "old final tarball was removed"
 }
 
 t_bs_copy() {
@@ -551,6 +598,10 @@ run_test "backup_script RSYNC ONLY exit 24 is a warning, the next job runs" t_bs
 run_test "backup_script RSYNC other errors stop the run" t_bs_rsync_error
 run_test "backup_script RSYNC gives created directories the execute bit" t_bs_rsync_dir_mode
 run_test "backup_script TAR creates a tarball" t_bs_tar
+run_test "backup_script TAR removes stale .partial tarballs of its own name only" t_bs_tar_stale_partial
+run_test "backup_script RSYNC ONLY ... MIRROR keeps hidden and .partial files" t_bs_only_mirror_keeps_excluded
+run_test "backup_script reads CRLF job files" t_bs_crlf
+run_test "backup_script RSYNC MIRROR with a missing sentinel leaves the destination alone" t_bs_mirror_no_sentinel
 run_test "backup_script TAR exit 1 is a warning, the next job runs" t_bs_tar_changed
 run_test "backup_script TAR other errors stop the run" t_bs_tar_error
 run_test "backup_script COPY copies the folder content" t_bs_copy

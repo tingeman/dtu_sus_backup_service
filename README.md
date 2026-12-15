@@ -59,7 +59,7 @@ source is logged and skipped). Destination folders are created.
 ```
 COPY  FROM <src-dir> TO <dst-dir>
 TAR   FROM <src-dir> TO <dst-dir>
-RSYNC FROM <src-dir> TO <dst-dir> [MIRROR | ONLY <glob>]
+RSYNC FROM <src-dir> TO <dst-dir> [MIRROR] [ONLY <glob>]
 PURGE FOLDER <dir> USING <retention-config.yml>
 ```
 
@@ -67,7 +67,9 @@ PURGE FOLDER <dir> USING <retention-config.yml>
 - `TAR`: creates `<dst>/<basename of src>_<YYYYMMDD_HHMMSS>.tar.gz` of the source's content.
   It is written as `<name>.tar.gz.partial` and renamed to the final name when tar is done
   (also after exit 1), so a reader never sees a half-written tarball; on any other tar
-  error the `.partial` file is removed.
+  error the `.partial` file is removed. Before tarring, stale
+  `<name>_<timestamp>.tar.gz.partial` files of the same source name in the destination
+  (left by a killed run) are removed and logged; other names and final tarballs stay.
   tar exit code 1 (files changed while being read, for example a live database directory)
   is logged as a `WARNING: tar: ...` line and the run goes on; the tarball is kept but may
   not be consistent. Any other tar error logs `Tarball creation failed (exit <code>)` and
@@ -81,7 +83,12 @@ PURGE FOLDER <dir> USING <retention-config.yml>
   mirror of the source: files deleted or renamed at the source are removed from the
   destination. Opt-in: without the keyword nothing is ever deleted. Deletion is limited to
   the destination folder of that line. The excluded hidden and `.partial` files are not
-  copied, and are not deleted at the destination either. The sentinel check that runs
+  copied. Plain `MIRROR` (without `ONLY`) also adds `--delete-excluded`, so hidden
+  and `.partial` files already at the destination, such as rsync temp files left by a killed
+  run, are removed. With `ONLY ... MIRROR` there is no `--delete-excluded` (it would delete
+  every non-matching file). **Never point a `MIRROR` destination at a share root or at a
+  folder that holds other data** (for example the sentinel `.mounted_*` at a share root, or
+  a `TAR` destination): everything not in the source would be deleted. The sentinel check that runs
   before every job is the guard against mirroring an unmounted (empty) share; list every
   mounted share in the sentinel file.
 - Options after `TO <dst>` may be given in any order, each at most once: `MIRROR` (no
